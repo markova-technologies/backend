@@ -44,9 +44,8 @@ services:
     dockerfilePath: ./services/auth-service/Dockerfile
     dockerContext: .
     plan: starter
-    envVarGroups:
-      - markova-shared-secrets
     envVars:
+      - fromGroup: markova-shared-secrets
       - key: PORT
         value: 5001
       - key: DATABASE_URL
@@ -67,9 +66,8 @@ services:
     dockerContext: .
     plan: starter
     preDeployCommand: node scripts/migrate.js
-    envVarGroups:
-      - markova-shared-secrets
     envVars:
+      - fromGroup: markova-shared-secrets
       - key: PORT
         value: 5002
       - key: DATABASE_URL
@@ -168,9 +166,8 @@ services:
     dockerfilePath: ./services/orchestrator/Dockerfile
     dockerContext: ./services/orchestrator
     plan: starter
-    envVarGroups:
-      - markova-shared-secrets
     envVars:
+      - fromGroup: markova-shared-secrets
       - key: PORT
         value: 6000
       - key: DATABASE_URL
@@ -223,9 +220,8 @@ services:
     dockerContext: .
     plan: starter
     healthCheckPath: /health
-    envVarGroups:
-      - markova-shared-secrets
     envVars:
+      - fromGroup: markova-shared-secrets
       - key: PORT
         value: 8000
       - key: ALLOWED_ORIGINS
