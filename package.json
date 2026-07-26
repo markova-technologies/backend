@@ -1,0 +1,21 @@
+{
+  "name": "markova-backend",
+  "version": "2.0.0",
+  "private": true,
+  "description": "Self-contained Markova production backend bundle (API gateway + microservices). Deployable standalone on Render or via docker-compose.",
+  "workspaces": [
+    "services/api-gateway",
+    "services/auth-service",
+    "services/tenant-service",
+    "services/agent-builder",
+    "services/tool-engine",
+    "services/connector-hub",
+    "workers/*"
+  ],
+  "scripts": {
+    "dev": "docker-compose up --build",
+    "down": "docker-compose down",
+    "logs": "docker-compose logs -f",
+    "migrate": "node scripts/migrate.js"
+  }
+}
