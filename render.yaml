@@ -228,6 +228,8 @@ services:
     envVars:
       - key: PORT
         value: 8000
+      - key: ALLOWED_ORIGINS
+        sync: false
       - key: REDIS_HOST
         fromService:
           type: redis
