@@ -53,6 +53,23 @@ curl -X POST http://localhost:8000/v1/auth/register \
 
 ## Deploying to Render
 
+Two Blueprints are checked in:
+
+| File | Topology | Cost |
+| --- | --- | --- |
+| `render.yaml` | Free tier — every service is a public web service, no background worker | $0 |
+| `render.paid.yaml` | Production — private services, background worker, managed Postgres/Key Value | ~$93/mo |
+
+`render.yaml` is what Render picks up by default. It exists because Render's
+Free instance type covers only web services, Postgres, and Key Value — private
+services and background workers have no Free tier, and a Free web service can
+send private-network traffic but can't receive it. The trade-offs (public
+services, 15-minute idle spin-down, 30-day Postgres expiry, no connector
+worker) are documented at the top of the file. To deploy the production
+topology instead, swap `render.paid.yaml` into `render.yaml`.
+
+The steps below apply to either file.
+
 1. **Push this repo to GitHub/GitLab** (Render deploys from a connected repo).
 2. In Render, choose **New → Blueprint**, pick this repo, and set the Blueprint
    file to `backend/render.yaml` (or set the Blueprint's root directory to

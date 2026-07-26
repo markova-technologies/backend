@@ -1,0 +1,270 @@
+# Render Blueprint for the self-contained Markova backend bundle.
+# Deploy with: connect this repo on Render → "New" → "Blueprint" → set Root
+# Directory to `backend` (or point the Blueprint at backend/render.yaml).
+#
+# Topology:
+#   markova-postgres        managed Postgres + pgvector
+#   markova-redis           managed Redis (conversation state, events, rate limits)
+#   markova-api-gateway     public web service (only service with a public URL)
+#   markova-*-service       private services, reachable only from other Render
+#                           services in this project via http://<name>:<port>
+#   markova-connector-worker background worker (no HTTP port)
+#
+# See backend/README.md for the full deployment + secrets walkthrough.
+
+envVarGroups:
+  - name: markova-shared-secrets
+    envVars:
+      - key: SERVICE_AUTH_SECRET
+        generateValue: true
+      - key: BILLING_WEBHOOK_SECRET
+        generateValue: true
+      - key: JWT_PRIVATE_KEY
+        sync: false
+      - key: JWT_PUBLIC_KEY
+        sync: false
+
+databases:
+  - name: markova-postgres
+    plan: standard
+    postgresMajorVersion: "15"
+    ipAllowList: []
+
+services:
+  - type: redis
+    name: markova-redis
+    plan: starter
+    ipAllowList: []
+    maxmemoryPolicy: noeviction
+
+  # ── Auth ──────────────────────────────────────────────────────────────────
+  - type: pserv
+    name: markova-auth-service
+    runtime: docker
+    dockerfilePath: ./services/auth-service/Dockerfile
+    dockerContext: .
+    plan: starter
+    envVars:
+      - fromGroup: markova-shared-secrets
+      - key: PORT
+        value: 5001
+      - key: DATABASE_URL
+        fromDatabase:
+          name: markova-postgres
+          property: connectionString
+      - key: REDIS_URL
+        fromService:
+          type: redis
+          name: markova-redis
+          property: connectionString
+
+  # ── Tenant / billing ─────────────────────────────────────────────────────
+  - type: pserv
+    name: markova-tenant-service
+    runtime: docker
+    dockerfilePath: ./services/tenant-service/Dockerfile
+    dockerContext: .
+    plan: starter
+    preDeployCommand: node scripts/migrate.js
+    envVars:
+      - fromGroup: markova-shared-secrets
+      - key: PORT
+        value: 5002
+      - key: DATABASE_URL
+        fromDatabase:
+          name: markova-postgres
+          property: connectionString
+      - key: REDIS_URL
+        fromService:
+          type: redis
+          name: markova-redis
+          property: connectionString
+      - key: AUTH_SERVICE_URL
+        value: http://markova-auth-service:5001
+
+  # ── Agent builder ────────────────────────────────────────────────────────
+  - type: pserv
+    name: markova-agent-builder
+    runtime: docker
+    dockerfilePath: ./services/agent-builder/Dockerfile
+    dockerContext: .
+    plan: starter
+    envVars:
+      - key: PORT
+        value: 5003
+      - key: DATABASE_URL
+        fromDatabase:
+          name: markova-postgres
+          property: connectionString
+      - key: AUTH_SERVICE_URL
+        value: http://markova-auth-service:5001
+      - key: ORCHESTRATOR_URL
+        value: http://markova-orchestrator:6000
+
+  # ── Tool execution ───────────────────────────────────────────────────────
+  - type: pserv
+    name: markova-tool-engine
+    runtime: docker
+    dockerfilePath: ./services/tool-engine/Dockerfile
+    dockerContext: .
+    plan: starter
+    envVars:
+      - key: PORT
+        value: 5004
+      - key: DATABASE_URL
+        fromDatabase:
+          name: markova-postgres
+          property: connectionString
+      - key: REDIS_URL
+        fromService:
+          type: redis
+          name: markova-redis
+          property: connectionString
+      - key: AUTH_SERVICE_URL
+        value: http://markova-auth-service:5001
+
+  # ── Connectors (Google Sheets, external APIs) ───────────────────────────
+  - type: pserv
+    name: markova-connector-hub
+    runtime: docker
+    dockerfilePath: ./services/connector-hub/Dockerfile
+    dockerContext: .
+    plan: starter
+    envVars:
+      - key: PORT
+        value: 5005
+      - key: DATABASE_URL
+        fromDatabase:
+          name: markova-postgres
+          property: connectionString
+      - key: AUTH_SERVICE_URL
+        value: http://markova-auth-service:5001
+      - key: UPLOAD_DIR
+        value: /tmp/connector-uploads
+
+  # ── Knowledge base / RAG ─────────────────────────────────────────────────
+  - type: pserv
+    name: markova-knowledge-service
+    runtime: docker
+    dockerfilePath: ./services/knowledge-service/Dockerfile
+    dockerContext: ./services/knowledge-service
+    plan: starter
+    envVars:
+      - key: PORT
+        value: 5006
+      - key: DATABASE_URL
+        fromDatabase:
+          name: markova-postgres
+          property: connectionString
+      - key: EMBEDDING_API_KEY
+        sync: false
+
+  # ── Voice orchestrator (Twilio + STT/LLM/TTS) ───────────────────────────
+  - type: pserv
+    name: markova-orchestrator
+    runtime: docker
+    dockerfilePath: ./services/orchestrator/Dockerfile
+    dockerContext: ./services/orchestrator
+    plan: starter
+    envVars:
+      - fromGroup: markova-shared-secrets
+      - key: PORT
+        value: 6000
+      - key: DATABASE_URL
+        fromDatabase:
+          name: markova-postgres
+          property: connectionString
+      - key: REDIS_URL
+        fromService:
+          type: redis
+          name: markova-redis
+          property: connectionString
+      - key: TOOL_ENGINE_URL
+        value: http://markova-tool-engine:5004
+      - key: CONNECTOR_HUB_URL
+        value: http://markova-connector-hub:5005
+      - key: TENANT_SERVICE_URL
+        value: http://markova-tenant-service:5002
+      # The orchestrator is private and has no public URL of its own — TwiML
+      # <Play>/recording callback URLs must point at the public gateway,
+      # which proxies /audio*, /incoming-call, /twilio*, /handle-input,
+      # /stream-response through to this service. Render assigns
+      # https://<name>.onrender.com by default; update this if you attach a
+      # custom domain to markova-api-gateway.
+      - key: PUBLIC_BASE_URL
+        value: https://markova-api-gateway.onrender.com
+      - key: TWILIO_ACCOUNT_SID
+        sync: false
+      - key: TWILIO_AUTH_TOKEN
+        sync: false
+      - key: TWILIO_FROM_NUMBER
+        sync: false
+      - key: OPENAI_API_KEY
+        sync: false
+      - key: GROQ_API_KEY
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: ELEVENLABS_API_KEY
+        sync: false
+      - key: AZURE_API_KEY
+        sync: false
+      - key: AZURE_REGION
+        value: eastus
+
+  # ── Public entry point ───────────────────────────────────────────────────
+  - type: web
+    name: markova-api-gateway
+    runtime: docker
+    dockerfilePath: ./services/api-gateway/Dockerfile
+    dockerContext: .
+    plan: starter
+    healthCheckPath: /health
+    envVars:
+      - fromGroup: markova-shared-secrets
+      - key: PORT
+        value: 8000
+      - key: ALLOWED_ORIGINS
+        sync: false
+      - key: REDIS_HOST
+        fromService:
+          type: redis
+          name: markova-redis
+          property: host
+      - key: REDIS_PORT
+        fromService:
+          type: redis
+          name: markova-redis
+          property: port
+      - key: AUTH_SERVICE_URL
+        value: http://markova-auth-service:5001
+      - key: TENANT_SERVICE_URL
+        value: http://markova-tenant-service:5002
+      - key: AGENT_BUILDER_URL
+        value: http://markova-agent-builder:5003
+      - key: TOOL_ENGINE_URL
+        value: http://markova-tool-engine:5004
+      - key: CONNECTOR_HUB_URL
+        value: http://markova-connector-hub:5005
+      - key: KNOWLEDGE_SERVICE_URL
+        value: http://markova-knowledge-service:5006
+      - key: ORCHESTRATOR_URL
+        value: http://markova-orchestrator:6000
+
+  # ── Background jobs ──────────────────────────────────────────────────────
+  - type: worker
+    name: markova-connector-worker
+    runtime: docker
+    dockerfilePath: ./workers/connector-worker/Dockerfile
+    dockerContext: ./workers/connector-worker
+    plan: starter
+    envVars:
+      - key: DATABASE_URL
+        fromDatabase:
+          name: markova-postgres
+          property: connectionString
+      - key: REDIS_URL
+        fromService:
+          type: redis
+          name: markova-redis
+          property: connectionString
